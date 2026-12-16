@@ -44,18 +44,71 @@ function unixDate(value){if(!value)return '';const dateValue=new Date(Number(val
 function dateUnix(value,end=false){if(!value)return '';const [year,month,day]=value.split('-').map(Number),dateValue=new Date(year,month-1,day,end?23:0,end?59:0,end?59:0,end?999:0);return Math.floor(dateValue.getTime()/1000)}
 function syncFilters(){for(const id of ['category','author','adult','translation','sort'])$(id).value=state.filters[id]||(id==='sort'?'downloads':'');for(const id of ['variants','localImages'])$(id).checked=state.filters[id]==='1';$('search').value=state.filters.q||'';$('pageSize').value=String(state.pageSize);$('updatedFrom').value=unixDate(state.filters.updatedFrom);$('updatedTo').value=unixDate(state.filters.updatedTo,true)}
 function renderChips(){const labels={category:'用途',tag:'标签',tagsAll:'全部包含',tagsAny:'任一包含',tagsExclude:'排除',author:'作者',adult:'内容',translation:'中文',variants:'多个文件',localImages:'本地图片',q:'搜索',updatedFrom:'更新起始',updatedTo:'更新截止'};const parts=[];for(const [key,value] of Object.entries(state.filters)){if(!value||key==='sort')continue;const values=Array.isArray(value)?value:[value];values.forEach((item,index)=>{const shown=['tag','tagsAll','tagsAny','tagsExclude'].includes(key)?tagText(item):key==='translation'?STATUS[item]:key==='adult'?(item==='yes'?'成人标记':'无成人标记'):['updatedFrom','updatedTo'].includes(key)?unixDate(item):item==='1'?'是':item;parts.push(`<button class="chip" data-clear="${esc(key)}" data-index="${index}">${labels[key]||key}：${esc(shown)} ×</button>`)})}$('chips').innerHTML=parts.join('')+(parts.length?'<button class="chip" data-clear="all">清空筛选</button>':'')}
+function showBrowseFailure(startup=false){
+  $('cards').replaceChildren();
+  $('cards').setAttribute('aria-busy','false');
+  $('browsePagination').hidden=true;
+  $('empty').hidden=true;
+  $('resultSummary').textContent='';
+  $('browseFailure').hidden=false;
+  $('browseProblem').textContent=startup
+    ? '无法连接本地资料库。请确认本地服务正在运行，然后重新加载页面。'
+    : '目录读取失败。请检查本地服务后重试，当前筛选会保留。';
+  $('retryBrowse').textContent=startup?'重新加载页面':'重新读取目录';
+  $('retryBrowse').onclick=()=>{
+    if(startup){location.reload();return}
+    $('resultSummary').focus();
+    action(browse);
+  };
+}
+function showBrowseResults(data,summary){
+  const empty=data.total===0;
+  const firstRun=empty&&state.view==='browse'&&!state.games.some(game=>game.count>0);
+  $('empty').hidden=!empty;
+  $('browsePagination').hidden=empty;
+  if(empty){
+    $('emptyTitle').textContent=firstRun?'资料库尚未建立':'没有找到匹配的 MOD';
+    $('emptyHelp').textContent=firstRun
+      ? '在 data/sources.json 中配置游戏来源，确认 outputDir 下有 catalog-data.json，然后在“资料与设置”中重新建立索引。'
+      : '可以减少筛选条件，或试试原名、作者名和用途。';
+    $('emptySettings').hidden=!firstRun;
+    $('emptyClear').hidden=firstRun;
+  }
+  $('resultSummary').textContent=firstRun?'目录中暂无 MOD，请配置来源并重新建立索引。':empty?'没有匹配项，可尝试清空筛选。':summary;
+  $('pageInfo').textContent=`${data.page} / ${data.pages}`;
+  $('prevPage').disabled=data.page<=1;
+  $('nextPage').disabled=data.page>=data.pages;
+}
 async function browse(){
-  const request=++state.request;renderChips();saveView();state.controllers.browse?.abort();const controller=new AbortController();state.controllers.browse=controller;$('cards').setAttribute('aria-busy','true');
-  const query=queryParams({game:state.game,page:state.page,limit:state.pageSize});
-  if(state.view==='favorites')query.set('favorite','1');
-  if(state.view==='recent'){query.set('recent','1');if(!state.filters.sort)query.set('sort','recent')}
-  const [data]=await Promise.all([api('/api/mods?'+query,undefined,{signal:controller.signal}),facets({signal:controller.signal})]);if(request!==state.request)return;
-  if(data.page>data.pages){state.page=data.pages;return browse()}
-  const game=state.games.find(g=>g.id===state.game),baseTitle=game?.title||'全部游戏';$('pageTitle').textContent=state.view==='favorites'?'我的收藏':state.view==='recent'?'最近浏览':state.filters.tag?`${baseTitle} · 标签：${tagText(state.filters.tag)}`:baseTitle;
-  $('resultSummary').textContent=`${number(data.total)} 个 MOD · 第 ${data.page}/${data.pages} 页 · 每页 ${state.pageSize} 项`;
-  $('cards').innerHTML=data.items.map(m=>`<article class="card" data-id="${esc(m.id)}"><a class="cover" data-action="open" href="${esc(detailUrl(m.id))}" aria-label="预览 ${esc(m.zh.name||m.name)}">${m.cover?`<img loading="lazy" decoding="async" src="${esc(m.cover)}?placeholder=1" alt="${esc(m.name)}">`:'<span class="no-image">暂无本地图片</span>'}<span class="image-label">${m.imageCount||0} 张参考图</span></a><div class="card-body"><div class="game-label">${esc(m.gameTitle)}</div><a class="card-title" data-action="open" href="${esc(detailUrl(m.id))}">${esc(m.zh.name||m.name)}</a><div class="original">${m.zh.name?esc(m.name)+' · ':''}${esc(m.author||'作者待补充')}</div><p class="summary">${esc(m.summary)}</p><div class="badges">${badge(m.group)}${badge((m.fileCount||0)+' 个文件',m.fileCount>1?'warn':'')}${badge(displayTranslationStatus(m),m.translationStatus==='complete'?'good':'')}${m.adult?badge('成人标记','warn'):''}</div><div class="card-tag-block"><div class="tag-label">Nexus 官方标签（中文）· ${(m.tags||[]).length}</div><div class="badges card-tags">${(m.tags||[]).length?tagPreview(m.tags):'<span class="tag-empty">Nexus 未设置标签</span>'}</div></div><div class="metrics"><span>下载 ${number(m.downloads)}</span><span>更新 ${date(m.updated)}</span></div><div class="card-actions"><button class="star" data-action="favorite" aria-pressed="${m.favorite}" aria-label="${m.favorite?'取消收藏':'收藏'} ${esc(m.name)}">${m.favorite?'已收藏':'收藏'}</button><button data-action="files">${m.fileCount>1?'选择变体':'加入搭配'}</button><a class="full-link" href="${esc(detailUrl(m.id,'description'))}">完整详情</a></div></div></article>`).join('');
-  $('cards').querySelectorAll('img').forEach(im=>im.addEventListener('error',()=>{im.replaceWith(Object.assign(document.createElement('span'),{className:'no-image',textContent:'图片未下载或暂不可用'}))},{once:true}));
-  $('cards').setAttribute('aria-busy','false');$('empty').hidden=data.total>0;$('pageInfo').textContent=`${data.page} / ${data.pages}`;$('prevPage').disabled=data.page<=1;$('nextPage').disabled=data.page>=data.pages;
+  const request=++state.request;
+  renderChips();saveView();
+  state.controllers.browse?.abort();
+  const controller=new AbortController();
+  state.controllers.browse=controller;
+  $('cards').setAttribute('aria-busy','true');
+  $('resultSummary').textContent='正在读取目录…';
+  $('browseFailure').hidden=true;
+  $('empty').hidden=true;
+  $('browsePagination').hidden=true;
+  try{
+    const query=queryParams({game:state.game,page:state.page,limit:state.pageSize});
+    if(state.view==='favorites')query.set('favorite','1');
+    if(state.view==='recent'){query.set('recent','1');if(!state.filters.sort)query.set('sort','recent')}
+    const [data]=await Promise.all([api('/api/mods?'+query,undefined,{signal:controller.signal}),facets({signal:controller.signal})]);if(request!==state.request||controller.signal.aborted)return;
+    if(data.page>data.pages){state.page=data.pages;return browse()}
+    const game=state.games.find(g=>g.id===state.game),baseTitle=game?.title||'全部游戏';$('pageTitle').textContent=state.view==='favorites'?'我的收藏':state.view==='recent'?'最近浏览':state.filters.tag?`${baseTitle} · 标签：${tagText(state.filters.tag)}`:baseTitle;
+    const summary=`${number(data.total)} 个 MOD · 第 ${data.page}/${data.pages} 页 · 每页 ${state.pageSize} 项`;
+    $('cards').innerHTML=data.items.map(m=>`<article class="card" data-id="${esc(m.id)}"><a class="cover" data-action="open" href="${esc(detailUrl(m.id))}" aria-label="预览 ${esc(m.zh.name||m.name)}">${m.cover?`<img loading="lazy" decoding="async" src="${esc(m.cover)}?placeholder=1" alt="${esc(m.name)}">`:'<span class="no-image">暂无本地图片</span>'}<span class="image-label">${m.imageCount||0} 张参考图</span></a><div class="card-body"><div class="game-label">${esc(m.gameTitle)}</div><a class="card-title" data-action="open" href="${esc(detailUrl(m.id))}">${esc(m.zh.name||m.name)}</a><div class="original">${m.zh.name?esc(m.name)+' · ':''}${esc(m.author||'作者待补充')}</div><p class="summary">${esc(m.summary)}</p><div class="badges">${badge(m.group)}${badge((m.fileCount||0)+' 个文件',m.fileCount>1?'warn':'')}${badge(displayTranslationStatus(m),m.translationStatus==='complete'?'good':'')}${m.adult?badge('成人标记','warn'):''}</div><div class="card-tag-block"><div class="tag-label">Nexus 官方标签（中文）· ${(m.tags||[]).length}</div><div class="badges card-tags">${(m.tags||[]).length?tagPreview(m.tags):'<span class="tag-empty">Nexus 未设置标签</span>'}</div></div><div class="metrics"><span>下载 ${number(m.downloads)}</span><span>更新 ${date(m.updated)}</span></div><div class="card-actions"><button class="star" data-action="favorite" aria-pressed="${m.favorite}" aria-label="${m.favorite?'取消收藏':'收藏'} ${esc(m.name)}">${m.favorite?'已收藏':'收藏'}</button><button data-action="files">${m.fileCount>1?'选择变体':'加入搭配'}</button><a class="full-link" href="${esc(detailUrl(m.id,'description'))}">完整详情</a></div></div></article>`).join('');
+    $('cards').querySelectorAll('img').forEach(im=>im.addEventListener('error',()=>{im.replaceWith(Object.assign(document.createElement('span'),{className:'no-image',textContent:'图片未下载或暂不可用'}))},{once:true}));
+    showBrowseResults(data,summary);
+  }catch(error){
+    if(request!==state.request||error.name==='AbortError')return;
+    controller.abort();
+    showBrowseFailure();
+  }finally{
+    // An older response must not clear the new request's loading state.
+    if(request===state.request)$('cards').setAttribute('aria-busy','false');
+  }
 }
 async function setView(view){if(state.detail)closeDetail(true);state.view=view;for(const name of ['browse','profiles','translations','settings'])$(name+'View').hidden=name==='browse'?!['browse','favorites','recent'].includes(view):name!==view;document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));$('sidebar').classList.remove('open');saveView();if(['browse','favorites','recent'].includes(view))await browse();else if(view==='profiles')await profilesView();else if(view==='translations')await translationsView();else await settingsView()}
 async function changeGame(game){state.game=game;state.page=1;state.filters={q:state.filters.q||'',sort:state.filters.sort||'downloads'};syncFilters();await refreshGames();await setView(['profiles','translations'].includes(state.view)?state.view:'browse')}
@@ -137,7 +190,8 @@ $('pageSize').addEventListener('change',()=>action(async()=>{state.pageSize=Numb
 $('savedFilter').addEventListener('change',()=>action(()=>applySavedFilter($('savedFilter').value)));$('saveFilter').onclick=()=>action(saveCurrentFilter);$('deleteFilter').onclick=()=>action(deleteCurrentFilter);
 $('search').addEventListener('input',()=>{state.filters.q=$('search').value;state.page=1;clearTimeout(searchTimer);searchTimer=setTimeout(()=>action(()=>setView('browse')),200)});
 $('chips').onclick=e=>{const b=e.target.closest('[data-clear]');if(b)action(async()=>{const key=b.dataset.clear;if(key==='all')state.filters={};else if(Array.isArray(state.filters[key])){const values=[...state.filters[key]];values.splice(Number(b.dataset.index),1);if(values.length)state.filters[key]=values;else delete state.filters[key]}else delete state.filters[key];syncFilters();state.page=1;await browse()})};
-$('emptyClear').onclick=()=>action(async()=>{state.filters={};syncFilters();await browse()});
+$('emptyClear').onclick=()=>action(async()=>{state.filters={};state.page=1;syncFilters();$('search').focus();await browse()});
+$('emptySettings').onclick=()=>action(async()=>{await setView('settings');$('reindex').focus()});
 $('prevPage').onclick=()=>action(async()=>{state.page--;await browse();window.scrollTo(0,0)});$('nextPage').onclick=()=>action(async()=>{state.page++;await browse();window.scrollTo(0,0)});
 $('cards').onclick=e=>{const add=e.target.closest('[data-add-filter]');if(add){e.preventDefault();action(()=>addTagFilter(add.dataset.addFilter));return}const tag=e.target.closest('[data-filter-tag]');if(tag){e.preventDefault();action(()=>filterByTag(tag.dataset.filterTag));return}const b=e.target.closest('[data-action]'),card=e.target.closest('[data-id]');if(!b||!card)return;if(b.tagName==='A'&&(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey||e.button!==0))return;e.preventDefault();action(async()=>{if(b.dataset.action==='favorite'){const enabled=b.getAttribute('aria-pressed')!=='true';await api('/api/favorite',{id:card.dataset.id,enabled});b.setAttribute('aria-pressed',String(enabled));b.textContent=enabled?'已收藏':'收藏';if(state.view==='favorites'&&!enabled)await browse()}else{await openDetail(card.dataset.id,b.dataset.action==='files'?'files':'overview');if(b.dataset.action==='files'&&state.detail.files.length===1)await addMod()}})};
 $('closeDetail').onclick=()=>closeDetail();$('detailTabs').onclick=e=>{const b=e.target.closest('[data-tab]');if(b)action(async()=>{state.controllers.images?.abort();state.tab=b.dataset.tab;saveView();await refreshDetail()})};
@@ -147,4 +201,9 @@ $('compareOpen').onclick=()=>action(compareSelected);$('compareClear').onclick=(
 $('galleryClose').onclick=()=>$('gallery').close();$('galleryPrev').onclick=()=>action(async()=>{state.galleryIndex--;await drawGallery()});$('galleryNext').onclick=()=>action(async()=>{state.galleryIndex++;await drawGallery()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('gallery').open&&!$('formDialog').open)closeDetail();if($('gallery').open){if(e.key==='ArrowLeft'&&state.galleryIndex>0){e.preventDefault();$('galleryPrev').click()}if(e.key==='ArrowRight'&&state.galleryIndex<state.galleryTotal-1){e.preventDefault();$('galleryNext').click()}}if(e.key==='/'&&!['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName)){e.preventDefault();$('search').focus()}});
 window.addEventListener('popstate',event=>action(async()=>{restoringHistory=true;try{const target=cleanView(event.state||readInitialView()),detailId=target.detail;state.controllers.browse?.abort();state.controllers.detail?.abort();state.controllers.images?.abort();$('detail').hidden=true;document.body.classList.remove('detail-open');state.detail=null;Object.assign(state,{game:target.game,view:target.view,filters:target.filters,page:target.page,pageSize:target.pageSize,activeProfiles:target.activeProfiles,language:target.language,tab:target.tab});await refreshGames();syncFilters();await setView(target.view);if(detailId)await openDetail(detailId,target.tab,true);await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));window.scrollTo(0,Number(event.state?.scrollY)||0);if(event.state?.focusId)document.getElementById(event.state.focusId)?.focus({preventScroll:true})}finally{restoringHistory=false}}));
-action(async()=>{const [bootstrap]=await Promise.all([api('/api/bootstrap'),loadTagTranslations()]),saved=readInitialView();state.token=bootstrap.token;Object.assign(state,{game:saved.game,view:saved.view,filters:saved.filters,page:saved.page,pageSize:saved.pageSize,activeProfiles:saved.activeProfiles,language:saved.language,tab:saved.tab});await Promise.all([refreshGames(),loadSavedFilters()]);await facets();syncFilters();await setView(state.view);if(saved.detail)await openDetail(saved.detail,saved.tab,true);history.replaceState({...serializableView(),scrollY:window.scrollY,focusId:''},'',viewUrl());wakeJobs()});
+async function startBrowser(){const [bootstrap]=await Promise.all([api('/api/bootstrap'),loadTagTranslations()]),saved=readInitialView();state.token=bootstrap.token;Object.assign(state,{game:saved.game,view:saved.view,filters:saved.filters,page:saved.page,pageSize:saved.pageSize,activeProfiles:saved.activeProfiles,language:saved.language,tab:saved.tab});await Promise.all([refreshGames(),loadSavedFilters()]);await facets();syncFilters();await setView(state.view);if(saved.detail)await openDetail(saved.detail,saved.tab,true);history.replaceState({...serializableView(),scrollY:window.scrollY,focusId:''},'',viewUrl());wakeJobs()}
+startBrowser().catch(error=>{
+  if(error.name==='AbortError')return;
+  if($('browseView').hidden){toast('无法加载此页面，请刷新后重试。',true);return}
+  showBrowseFailure(true);
+});

@@ -204,6 +204,8 @@ python tools\bootstrap_runtime.py
 
 ### 3. 接入自己的目录
 
+遇到启动、目录或路径问题时，请按[首次运行排查与配置说明](docs/first-run.md)逐项核对。
+
 编辑被 Git 忽略的 `data\sources.json`：
 
 ```json

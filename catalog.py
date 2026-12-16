@@ -277,27 +277,124 @@ def apply_edits(db, data, kind):
     return dict(data, **json.loads(row[0])) if row else data
 
 
+def _source_text(value, location):
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError(f"{location} must be non-empty text without NUL characters")
+
+
+def _source_id(value, location):
+    # int(True) and int(1.75) would both silently select record 1.
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            value = int(value)
+        except ValueError:
+            pass  # Very long numeric strings exceed Python's conversion limit.
+    if type(value) is not int:
+        raise ValueError(f"{location} must be an integer or an integer string")
+    if not -(2**63) <= value < 2**63:
+        raise ValueError(f"{location} is outside the SQLite integer range")
+    return value
+
+
+def _read_source_json(path, label):
+    def unique_fields(pairs):
+        record = {}
+        for key, value in pairs:
+            if key in record:
+                raise ValueError(f"{label}: duplicate JSON field")
+            record[key] = value
+        return record
+
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_fields)
+    except FileNotFoundError:
+        raise
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{label}: invalid JSON at line {error.lineno}, column {error.colno}") from None
+    except UnicodeDecodeError:
+        raise ValueError(f"{label}: save the file as UTF-8") from None
+    except OSError:
+        raise ValueError(f"{label}: check the file path and read permissions") from None
+
+
 def source_configuration():
-    """Load a private, local source list without depending on the repo's parent."""
+    """Validate every entry before opening any of the configured catalogs."""
     configured = os.environ.get("LOCAL_MOD_BROWSER_SOURCES", "").strip()
     path = pathlib.Path(configured).expanduser() if configured else APP / "data/sources.json"
-    targets = read_json(path, [])
+    try:
+        targets = _read_source_json(path, "sources.json")
+    except FileNotFoundError:
+        if not configured:
+            return path, []
+        raise ValueError("LOCAL_MOD_BROWSER_SOURCES: file not found, check the configured path") from None
+
     if isinstance(targets, dict):
-        targets = targets.get("games", [])
+        targets = targets.get("games")
     if not isinstance(targets, list):
-        raise ValueError("sources.json must be an array or an object containing games")
+        raise ValueError("sources.json must be an array or an object containing a games array")
+    seen = {}
+    for index, source in enumerate(targets):
+        location = f"sources.json games[{index}]"
+        if not isinstance(source, dict):
+            raise ValueError(f"{location} must be an object")
+        for field in ("key", "title", "root", "outputDir"):
+            _source_text(source.get(field), f"{location}.{field}")
+        key = source["key"]
+        if key in seen:
+            raise ValueError(f"{location}.key duplicates games[{seen[key]}].key, use a unique key")
+        seen[key] = index
+        archives = source.get("archives", [])
+        if not isinstance(archives, list):
+            raise ValueError(f"{location}.archives must be an array")
+        seen_paths = {}
+        for position, archive in enumerate(archives):
+            entry = f"{location}.archives[{position}]"
+            if not isinstance(archive, dict):
+                raise ValueError(f"{entry} must be an object")
+            _source_text(archive.get("path"), f"{entry}.path")
+            # Match the same case-insensitive lookup used when rebuilding files.
+            path_key = archive["path"].casefold()
+            if path_key in seen_paths:
+                raise ValueError(f"{entry}.path duplicates archives[{seen_paths[path_key]}].path")
+            seen_paths[path_key] = position
+            for field in ("modId", "fileId"):
+                if archive.get(field) not in (None, ""):
+                    _source_id(archive[field], f"{entry}.{field}")
     return path, targets
+
+
+def _catalog_rows(path, index):
+    label = f"games[{index}] catalog-data.json"
+    try:
+        rows = _read_source_json(path, label)
+    except FileNotFoundError:
+        return None  # An offline source keeps its previous index.
+    if not isinstance(rows, list):
+        raise ValueError(f"{label} must be an array")
+    seen_ids = {}
+    for position, row in enumerate(rows):
+        location = f"{label}[{position}]"
+        if not isinstance(row, dict):
+            raise ValueError(f"{location} must be an object")
+        mid = _source_id(row.get("modId"), f"{location}.modId")
+        # Non-positive IDs use the local paths as their identity during rebuild.
+        if mid > 0:
+            if mid in seen_ids:
+                raise ValueError(f"{location}.modId duplicates entry [{seen_ids[mid]}].modId")
+            seen_ids[mid] = position
+        _source_text(row.get("name"), f"{location}.name")
+        paths = row.get("paths", [])
+        if not isinstance(paths, list):
+            raise ValueError(f"{location}.paths must be an array")
+        for number, value in enumerate(paths):
+            _source_text(value, f"{location}.paths[{number}]")
+    return rows
 
 
 def load_sources(db):
     config_path, targets = source_configuration()
-    for source in targets:
-        if not isinstance(source, dict):
-            raise ValueError("each source entry must be an object")
+    for index, source in enumerate(targets):
         game = dict(source)
-        for field in ("key", "title", "root", "outputDir"):
-            if not isinstance(game.get(field), str) or not game[field].strip():
-                raise ValueError("source entry is missing " + field)
         for field in ("root", "outputDir"):
             value = pathlib.Path(game[field]).expanduser()
             if not value.is_absolute():
@@ -308,7 +405,8 @@ def load_sources(db):
                 db, str(pathlib.Path(game["outputDir"]) / "catalog-data.json")
             )
         )
-        yield game, read_json(p) if p.is_file() else None
+        yield game, _catalog_rows(p, index) if p.is_file() else None
+
 
 def archive_file_id(path, mod_id):
     """Only evidenced folder identities, never zip(fileIds, paths)."""
@@ -388,6 +486,54 @@ def evidenced_archive_metadata(db, game):
                 "SizeBytes": file.get("size_in_bytes"),
             }
     return matches
+
+
+def _file_id_migrations(db, game, normalized):
+    """Infer only one-to-one replacements. A shared path is not a file identity."""
+    old_by_copy = {}
+    protected = set()
+    for row in db.execute(
+        "SELECT files.id,files.data FROM files JOIN mods ON files.mod_id=mods.id "
+        "WHERE mods.game=?",
+        (game,),
+    ):
+        for copy in json.loads(row["data"]).get("copies", []):
+            owner = old_by_copy.setdefault(copy.casefold(), row["id"])
+            if owner != row["id"]:
+                # Reserve every owner without enumerating all pairs of shared files.
+                protected.update((owner, row["id"]))
+
+    successors, predecessors = {}, {}
+    for _item, files, _images, _search in normalized:
+        protected.update(files)
+        for new_id, file in files.items():
+            for copy in file["copies"]:
+                old_id = old_by_copy.get(copy.casefold())
+                if old_id and old_id != new_id:
+                    successors.setdefault(old_id, set()).add(new_id)
+                    predecessors.setdefault(new_id, set()).add(old_id)
+
+    if not successors:
+        return
+    # Imported files survive via interchange.reapply, even if absent from the catalog.
+    has_imports = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='import_sources'"
+    ).fetchone()
+    for old_id, targets in successors.items():
+        if old_id in protected or len(targets) != 1:
+            continue
+        (new_id,) = targets
+        if len(predecessors[new_id]) != 1:
+            continue
+        if has_imports and db.execute(
+            "SELECT 1 FROM import_sources WHERE id=?", (old_id,)
+        ).fetchone():
+            continue
+        # A previously indexed destination can still own edits and selections
+        # even if a recent catalog omitted it. Never merge those identities.
+        if db.execute("SELECT 1 FROM resource_base WHERE id=?", (new_id,)).fetchone():
+            continue
+        yield old_id, new_id
 
 
 def migrate_resource_id(db, old_id, new_id):
@@ -622,23 +768,7 @@ def rebuild(db_path, progress=lambda **kw: None, cancelled=lambda: False):
             migrated = 0
             for game, normalized in collected:
                 key = game["key"]
-                old_by_copy = {}
-                for row in db.execute(
-                    "SELECT files.id,files.data FROM files JOIN mods ON files.mod_id=mods.id "
-                    "WHERE mods.game=?",
-                    (key,),
-                ):
-                    old = json.loads(row["data"])
-                    for copy in old.get("copies", []):
-                        old_by_copy[copy.casefold()] = row["id"]
-                migrations = {}
-                for _item, files, _images, _search in normalized:
-                    for new_id, file in files.items():
-                        for copy in file.get("copies", []):
-                            old_id = old_by_copy.get(copy.casefold())
-                            if old_id and old_id != new_id:
-                                migrations[old_id] = new_id
-                for old_id, new_id in migrations.items():
+                for old_id, new_id in _file_id_migrations(db, key, normalized):
                     migrate_resource_id(db, old_id, new_id)
                     migrated += 1
                 db.execute(
