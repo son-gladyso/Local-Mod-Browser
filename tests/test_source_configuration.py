@@ -30,8 +30,11 @@ class SourceConfigurationTests(unittest.TestCase):
                 game, rows = next(catalog.load_sources(None))
             self.assertIsNone(rows)  # offline locations are still supported
             self.assertEqual(game["extra"], "preserve me")
-            self.assertEqual(Path(game["root"]), self.config.parent / "library")
-            self.assertEqual(Path(game["outputDir"]), self.config.parent / "index")
+            # A Windows runner can give tempfile an 8.3 alias for its user directory.
+            # Compare to the resolved parent, as the application's path loader does.
+            directory = self.config.parent.resolve()
+            self.assertEqual(Path(game["root"]), directory / "library")
+            self.assertEqual(Path(game["outputDir"]), directory / "index")
 
     def test_invalid_container_does_not_silently_mean_empty(self):
         for value in ({}, {"games": {}}, 1, None):
