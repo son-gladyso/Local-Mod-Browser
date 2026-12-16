@@ -488,6 +488,54 @@ def evidenced_archive_metadata(db, game):
     return matches
 
 
+def _file_id_migrations(db, game, normalized):
+    """Infer only one-to-one replacements. A shared path is not a file identity."""
+    old_by_copy = {}
+    protected = set()
+    for row in db.execute(
+        "SELECT files.id,files.data FROM files JOIN mods ON files.mod_id=mods.id "
+        "WHERE mods.game=?",
+        (game,),
+    ):
+        for copy in json.loads(row["data"]).get("copies", []):
+            owner = old_by_copy.setdefault(copy.casefold(), row["id"])
+            if owner != row["id"]:
+                # Reserve every owner without enumerating all pairs of shared files.
+                protected.update((owner, row["id"]))
+
+    successors, predecessors = {}, {}
+    for _item, files, _images, _search in normalized:
+        protected.update(files)
+        for new_id, file in files.items():
+            for copy in file["copies"]:
+                old_id = old_by_copy.get(copy.casefold())
+                if old_id and old_id != new_id:
+                    successors.setdefault(old_id, set()).add(new_id)
+                    predecessors.setdefault(new_id, set()).add(old_id)
+
+    if not successors:
+        return
+    # Imported files survive via interchange.reapply, even if absent from the catalog.
+    has_imports = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='import_sources'"
+    ).fetchone()
+    for old_id, targets in successors.items():
+        if old_id in protected or len(targets) != 1:
+            continue
+        (new_id,) = targets
+        if len(predecessors[new_id]) != 1:
+            continue
+        if has_imports and db.execute(
+            "SELECT 1 FROM import_sources WHERE id=?", (old_id,)
+        ).fetchone():
+            continue
+        # A previously indexed destination can still own edits and selections
+        # even if a recent catalog omitted it. Never merge those identities.
+        if db.execute("SELECT 1 FROM resource_base WHERE id=?", (new_id,)).fetchone():
+            continue
+        yield old_id, new_id
+
+
 def migrate_resource_id(db, old_id, new_id):
     """Preserve personal state when stronger evidence upgrades a local file ID."""
     if old_id == new_id:
@@ -720,23 +768,7 @@ def rebuild(db_path, progress=lambda **kw: None, cancelled=lambda: False):
             migrated = 0
             for game, normalized in collected:
                 key = game["key"]
-                old_by_copy = {}
-                for row in db.execute(
-                    "SELECT files.id,files.data FROM files JOIN mods ON files.mod_id=mods.id "
-                    "WHERE mods.game=?",
-                    (key,),
-                ):
-                    old = json.loads(row["data"])
-                    for copy in old.get("copies", []):
-                        old_by_copy[copy.casefold()] = row["id"]
-                migrations = {}
-                for _item, files, _images, _search in normalized:
-                    for new_id, file in files.items():
-                        for copy in file.get("copies", []):
-                            old_id = old_by_copy.get(copy.casefold())
-                            if old_id and old_id != new_id:
-                                migrations[old_id] = new_id
-                for old_id, new_id in migrations.items():
+                for old_id, new_id in _file_id_migrations(db, key, normalized):
                     migrate_resource_id(db, old_id, new_id)
                     migrated += 1
                 db.execute(

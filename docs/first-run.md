@@ -21,6 +21,8 @@
 
 重建时，缺少目录文件的来源会保留原有索引。目录格式错误会在写入任何来源前中止本次重建。只有确认要清空该来源的目录记录时才填写 `[]`。
 
+重建只在归档路径能把一个已移除的文件编号唯一对应到一个全新编号时，才会自动迁移编辑、译文和搭配选择。遇到共享路径、编号拆分或合并时，个人记录会保留在原编号下。若搭配提示文件缺失，请核对版本和副本后重新选择。
+
 ## 常见问题
 
 | 遇到的情况 | 如何处理和确认 |
@@ -40,6 +42,8 @@ Use UTF-8 for `data\sources.json`. The top level accepts an array or an object w
 Use a UTF-8 array in each `outputDir/catalog-data.json`. Each entry needs an integer or integer-string `modId` and a nonblank `name`. If present, `paths` must be an array of nonblank path strings. Keep field names unique within each JSON object. Within each source, archive paths must be unique ignoring case. Any archive IDs must also be integers or integer strings. IDs must fit signed 64-bit integers. Positive `modId` values must be unique per catalog (for example, `1` and `"01"` identify the same record). Local entries with non-positive IDs still use their paths.
 
 Rebuilding skips a missing catalog and keeps its previous index. An invalid catalog stops the rebuild before any source is published. Use `[]` only when you intend to clear the catalog records for that source.
+
+Rebuilding moves edits, translations and profile selections only when archive paths uniquely link a removed file ID to a new one. Shared paths, splits and merges leave personal records under their original IDs. If a profile lists a missing file, check its version and copy before selecting it again.
 
 | Symptom | Check and expected result |
 | --- | --- |
