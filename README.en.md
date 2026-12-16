@@ -189,6 +189,8 @@ For a direct download of the public source, use `Local-Mod-Browser-2.5.2-source.
 
 ### 3. Connect your own catalog
 
+See the [first-run FAQ and source reference](docs/first-run.md#english) for checks that do not expose your inventory.
+
 Edit the Git-ignored `data\sources.json`:
 
 ```json

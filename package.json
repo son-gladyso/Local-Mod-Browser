@@ -7,7 +7,7 @@
     "playwright": "1.63.0"
   },
   "scripts": {
-    "check": "node --check static/app.js && node --check static/editor.js && node --check tests/browser.cjs",
+    "check": "node --check static/app.js && node --check static/editor.js && node --check tests/browser.cjs && node --check tests/browser_states.cjs",
     "install-browser": "playwright install chromium"
   }
 }

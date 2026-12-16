@@ -277,27 +277,56 @@ def apply_edits(db, data, kind):
     return dict(data, **json.loads(row[0])) if row else data
 
 
+def _source_text(entry, field, location):
+    value = entry.get(field) if isinstance(entry, dict) else None
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError(f"{location}.{field} must be non-empty text without NUL characters")
+
+
 def source_configuration():
-    """Load a private, local source list without depending on the repo's parent."""
+    """Validate every entry before opening any of the configured catalogs."""
     configured = os.environ.get("LOCAL_MOD_BROWSER_SOURCES", "").strip()
     path = pathlib.Path(configured).expanduser() if configured else APP / "data/sources.json"
-    targets = read_json(path, [])
+    try:
+        targets = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if not configured:
+            return path, []
+        raise ValueError("LOCAL_MOD_BROWSER_SOURCES: file not found, check the configured path") from None
+    except json.JSONDecodeError as error:
+        raise ValueError(f"sources.json: invalid JSON at line {error.lineno}, column {error.colno}") from None
+    except UnicodeDecodeError:
+        raise ValueError("sources.json: save the configuration as UTF-8") from None
+    except OSError:
+        raise ValueError("sources.json: check the file path and read permissions") from None
+
     if isinstance(targets, dict):
-        targets = targets.get("games", [])
+        targets = targets.get("games")
     if not isinstance(targets, list):
-        raise ValueError("sources.json must be an array or an object containing games")
+        raise ValueError("sources.json must be an array or an object containing a games array")
+    seen = {}
+    for index, source in enumerate(targets):
+        location = f"sources.json games[{index}]"
+        if not isinstance(source, dict):
+            raise ValueError(f"{location} must be an object")
+        for field in ("key", "title", "root", "outputDir"):
+            _source_text(source, field, location)
+        key = source["key"]
+        if key in seen:
+            raise ValueError(f"{location}.key duplicates games[{seen[key]}].key, use a unique key")
+        seen[key] = index
+        archives = source.get("archives", [])
+        if not isinstance(archives, list):
+            raise ValueError(f"{location}.archives must be an array")
+        for position, archive in enumerate(archives):
+            _source_text(archive, "path", f"{location}.archives[{position}]")
     return path, targets
 
 
 def load_sources(db):
     config_path, targets = source_configuration()
     for source in targets:
-        if not isinstance(source, dict):
-            raise ValueError("each source entry must be an object")
         game = dict(source)
-        for field in ("key", "title", "root", "outputDir"):
-            if not isinstance(game.get(field), str) or not game[field].strip():
-                raise ValueError("source entry is missing " + field)
         for field in ("root", "outputDir"):
             value = pathlib.Path(game[field]).expanduser()
             if not value.is_absolute():
