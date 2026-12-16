@@ -17,6 +17,10 @@
 
 相对目录从配置文件所在位置计算。设置 `LOCAL_MOD_BROWSER_SOURCES` 后，程序会改读指定文件，未找到该文件会报错。首次运行缺少默认文件时，程序仍允许打开空库。可选的 `archives` 是数组，每项需要非空的 `path`。额外字段会保留。
 
+每个 `outputDir` 下的 `catalog-data.json` 应是 UTF-8 编码的数组。每项至少需要整数或整数字符串 `modId` 和非空名称 `name`。可选的 `paths` 是由非空路径字符串组成的数组。每个 JSON 对象内的字段名必须唯一。同一来源的 `archives` 路径不区分大小写，不可重复。归档中的 `modId` 和 `fileId` 如有值，也应是整数或整数字符串。编号必须在有符号 64 位整数范围内。每个目录内的正数 `modId` 不可重复，例如 `1` 和 `"01"` 视作同一编号。非正数编号仍使用本地路径区分。
+
+重建时，缺少目录文件的来源会保留原有索引。目录格式错误会在写入任何来源前中止本次重建。只有确认要清空该来源的目录记录时才填写 `[]`。
+
 ## 常见问题
 
 | 遇到的情况 | 如何处理和确认 |
@@ -32,6 +36,10 @@
 Run the checks from the project root in PowerShell. Back up any existing configuration first.
 
 Use UTF-8 for `data\sources.json`. The top level accepts an array or an object with a `games` array. Every entry needs four non-empty strings. Use a stable unique `key`, a display `title`, a library `root` and an `outputDir` containing `catalog-data.json`. Both directories resolve relative to the configuration file. The `LOCAL_MOD_BROWSER_SOURCES` override must point to an existing file. A missing default file permits an empty first start. Optional `archives` entries need a non-empty `path`. Extra fields are preserved.
+
+Use a UTF-8 array in each `outputDir/catalog-data.json`. Each entry needs an integer or integer-string `modId` and a nonblank `name`. If present, `paths` must be an array of nonblank path strings. Keep field names unique within each JSON object. Within each source, archive paths must be unique ignoring case. Any archive IDs must also be integers or integer strings. IDs must fit signed 64-bit integers. Positive `modId` values must be unique per catalog (for example, `1` and `"01"` identify the same record). Local entries with non-positive IDs still use their paths.
+
+Rebuilding skips a missing catalog and keeps its previous index. An invalid catalog stops the rebuild before any source is published. Use `[]` only when you intend to clear the catalog records for that source.
 
 | Symptom | Check and expected result |
 | --- | --- |
